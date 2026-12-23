@@ -1,0 +1,26 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Fast build that skips every proof. It has no safety guarantee.
+rattle_binary(
+    name = "wal_unproved",
+    crate_env = {},
+    proved = False,
+    root = "src/main.rs",
+    deps = ["@rattle//library/std"],
+)
+
+# The proved build.
+rattle_binary(
+    name = "wal",
+    root = "src/main.rs",
+    deps = ["@rattle//library/std"],
+)
+
+# Proved and fully optimised, for measuring.
+rattle_binary(
+    name = "wal_o3",
+    o3 = True,
+    root = "src/main.rs",
+    whole_program = True,
+    deps = ["@rattle//library/std"],
+)

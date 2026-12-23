@@ -1,0 +1,9 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Deliberately unsafe copy of the log. `build //control:bad` must fail.
+rattle_binary(
+    name = "bad",
+    root = "src/main.rs",
+    tags = ["manual"],
+    deps = ["@rattle//library/std"],
+)

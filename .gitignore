@@ -1,0 +1,7 @@
+/toolchains/
+/logs/
+target/
+.blood/
+bazel-*
+/wal/tests/failsync
+__pycache__/

@@ -1,0 +1,101 @@
+/// Cuts the power before and after every change that a run makes to a simulated disk, then recovers.
+namespace wal;
+
+priv const SEEDS: u64 = 24u64
+
+/// Drops every sync, as a control: the test has to notice.
+priv layer LyingDisk: std.sys.Fs needs { std.sys.Fs } {
+    fn sync(_fd: std.os.Fd, _how: std.os.SyncMode) fails { std.sys.IoError } { () }
+    ..
+}
+
+/// Opens the log and appends `count` frames. Counts the acknowledged ones in `acked`, even if it stops early.
+priv fn commit_some(count: u64, mut acked: u64) needs { std.sys.Fs } {
+    try {
+        let w = open("/wal")?
+        defer close(move w)
+        let payload = std.bytes.Bytes.new()
+        for _ in 0..count {
+            fill(mut payload, w.seq + 1, 700)
+            acked = append(mut w, payload)?
+        }
+    } catch { _ => () }
+}
+
+/// Whether the log opens with every acknowledged frame, at most one more, and the right contents.
+priv fn recovers(acked: u64) -> bool needs { std.sys.Fs } {
+    try {
+        let w = open("/wal")?
+        let seq = w.seq
+        close(move w)
+        let data = std.bytes.Bytes.new()
+        std.sys.Fs.read_into("/wal", mut data)?
+        let want = header()
+        let payload = std.bytes.Bytes.new()
+        for s in 1..seq + 1 {
+            fill(mut payload, s, 700)
+            let start = want.len()
+            want.push_u32_le(700u32)
+            want.push_u64_le(s)
+            let crc = std.hash.crc32c_from(std.hash.crc32c(want.view_range(start, start + 12)), payload)
+            want.push_u32_le(crc)
+            want.push_bytes(payload)
+        }
+        seq >= acked && seq <= acked + 1 && std.bytes.eq(data, want)
+    } catch { _ => false }
+}
+
+/// Runs three commits, a restart and three more, with the power cut at edge `at`. Returns whether the cut
+/// happened and whether the log recovered.
+priv fn one_cut(at: u64, before: bool, seed: u64) -> (bool, bool)
+    needs { std.sys.Fs, std.sim.Disk } fails { std.sys.IoError }
+{
+    let _ = std.sim.Disk.run(std.sim.SimOp.Reset)?
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, subsector_tear: true })
+    let _ = std.sim.Disk.run(std.sim.SimOp.Cut { at, before })?
+    let acked = 0u64
+    commit_some(3, mut acked)
+    commit_some(3, mut acked)
+    let hit = match std.sim.Disk.run(std.sim.SimOp.CutState)? {
+        std.sim.SimOut.Cut { hit, .. } => hit
+        _ => false
+    }
+    let _ = std.sim.Disk.run(std.sim.SimOp.CutCrash { seed })?
+    (hit, recovers(acked))
+}
+
+/// The number of cuts, and of those after which the log lost or damaged an acknowledged frame.
+priv fn sweep() -> (u64, u64) needs { std.sys.Fs, std.sim.Disk } fails { std.sys.IoError } {
+    let cuts = 0u64
+    let bad = 0u64
+    let at = 1u64
+    let more = true
+    while more {
+        more = false
+        for before in [true, false] {
+            for seed in 0..SEEDS {
+                let (hit, ok) = one_cut(at, before, seed)?
+                if hit { more = true; cuts += 1; if !ok { bad += 1 } }
+            }
+        }
+        at += 1
+    }
+    (cuts, bad)
+}
+
+test "every acknowledged commit survives a power cut at any point" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let (cuts, bad) = sweep()?
+        dbg(cuts)
+        assert cuts > 400
+        assert bad == 0
+    }
+}
+
+test "the control: without syncs, commits are lost" {
+    provide { std.sim.SimDisk, std.sys.SimFs, LyingDisk } {
+        let (_, bad) = sweep()?
+        dbg(bad)
+        assert bad > 0
+    }
+}
